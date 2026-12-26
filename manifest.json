@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "ChatGPT タブ録画",
+  "version": "1.0.0",
+  "permissions": ["tabCapture"],
+  "action": { "default_title": "このタブで録画を許可" },
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://chatgpt.com/*"], "js": ["content.js"] }
+  ]
+}
