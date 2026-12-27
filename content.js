@@ -11,8 +11,26 @@
   document.body.append(bar);
 
   let recording;
+  let hideControls = false;
+  let barVisible = true;
   function showBar(visible) {
-    bar.style.display = visible ? 'flex' : 'none';
+    barVisible = visible;
+    bar.style.display = visible && !hideControls ? 'flex' : 'none';
+  }
+
+  async function updateBadge(active) {
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'badge', active });
+      if (result?.error) throw new Error(result.error);
+    } catch (error) {
+      console.error(error);
+      button.title = String(error);
+      if (!recording) {
+        hideControls = false;
+        status.textContent += '\n' + error;
+        showBar(true);
+      }
+    }
   }
 
   function display(text, active = false) {
@@ -67,6 +85,7 @@
       clearInterval(timer);
       stream?.getTracks().forEach(track => track.stop());
       audio?.close().catch(error => { status.textContent += '\n' + error; });
+      if (recording) updateBadge(false);
       recording = undefined;
     };
     try {
@@ -94,6 +113,7 @@
       }
       const options = { capture: true, signal: hover.signal };
       window.addEventListener('mousemove', event => {
+        if (hideControls) return;
         const inside = event.clientX >= window.innerWidth - 300 && event.clientY < 100;
         if (inside && bar.style.display === 'none') updateTime();
         showBar(inside);
@@ -103,6 +123,7 @@
       });
       recorder.ondataavailable = event => chunks.push(event.data);
       recorder.onerror = event => {
+        hideControls = false;
         hover.abort();
         clearInterval(timer);
         showBar(true);
@@ -115,6 +136,7 @@
           save(chunks, date);
           display(failure || '保存しました');
         } catch (error) {
+          hideControls = false;
           display([failure, String(error)].filter(Boolean).join('\n'));
         }
       };
@@ -123,10 +145,12 @@
       };
       recorder.start(1000);
       recording = recorder;
+      updateBadge(true);
       display('録画中 00:00', true);
       timer = setInterval(updateTime, 1000);
     } catch (error) {
       release();
+      hideControls = false;
       display(String(error));
     }
   }
@@ -138,6 +162,7 @@
     try {
       recording.stop();
     } catch (error) {
+      hideControls = false;
       display(String(error), true);
       showBar(true);
     }
@@ -145,7 +170,14 @@
 
   button.addEventListener('click', toggleRecording);
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (message?.type !== 'toggle-recording' || location.origin !== 'https://chatgpt.com') return;
+    if (location.origin !== 'https://chatgpt.com') return;
+    if (message?.type === 'toggle-controls') {
+      hideControls = !hideControls;
+      showBar(recording ? !hideControls : barVisible);
+      reply(true);
+      return;
+    }
+    if (message?.type !== 'toggle-recording') return;
     reply(true);
     toggleRecording();
   });

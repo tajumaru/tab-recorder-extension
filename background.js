@@ -2,7 +2,8 @@
 chrome.action.onClicked.addListener(() => {});
 
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (command !== 'toggle-recording' || !tab?.active || !Number.isInteger(tab.id)) return;
+  if (!['toggle-recording', 'toggle-controls'].includes(command) ||
+      !tab?.active || !Number.isInteger(tab.id)) return;
   // Without tabs permission the URL may be unavailable. Only ChatGPT has a receiver.
   if (tab.url && !tab.url.startsWith('https://chatgpt.com/')) return;
   chrome.tabs.sendMessage(tab.id, { type: command }, { frameId: 0 }).catch(error => {
@@ -10,10 +11,27 @@ chrome.commands.onCommand.addListener((command, tab) => {
   });
 });
 
+// Also clear the badge if the page disappears before MediaRecorder stops.
+chrome.tabCapture.onStatusChanged.addListener(({ tabId, status }) => {
+  if (status === 'stopped' || status === 'error') {
+    chrome.action.setBadgeText({ tabId, text: '' }).catch(error => {
+      if (!error.message.includes('No tab with id')) console.error(error);
+    });
+  }
+});
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const id = sender.tab?.id;
-  if (message?.type !== 'record' || sender.frameId !== 0 ||
+  if (sender.frameId !== 0 ||
       sender.origin !== 'https://chatgpt.com' || !Number.isInteger(id)) return;
+  if (message?.type === 'badge') {
+    Promise.all([
+      chrome.action.setBadgeBackgroundColor({ tabId: id, color: '#c00020' }),
+      chrome.action.setBadgeText({ tabId: id, text: message.active ? 'REC' : '' })
+    ]).then(() => reply({}), error => reply({ error: String(error) }));
+    return true;
+  }
+  if (message?.type !== 'record') return;
 
   chrome.tabCapture.getMediaStreamId({ targetTabId: id, consumerTabId: id }, streamId => {
     const error = chrome.runtime.lastError?.message;
