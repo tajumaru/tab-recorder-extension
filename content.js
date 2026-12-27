@@ -37,9 +37,16 @@
   state.style.cssText = 'position:fixed;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none';
   state.setAttribute('role', 'status');
   document.body.append(state);
+  const guide = 'このタブでChrome右上の拡張機能（パズルのアイコン）から「ChatGPT タブ録画」を押してください。';
+  const readyText = '録画準備OK';
+  function readiness(value) {
+    bar.dataset.ready = value;
+  }
+  readiness('unknown');
   function setState(value, text) {
     bar.dataset.state = value;
-    state.textContent = 'タブ録画状態：' + text;
+    const ready = value === 'idle' && bar.dataset.ready === 'true' && text !== readyText;
+    state.textContent = 'タブ録画状態：' + text + (ready ? '。' + readyText : '');
   }
 
   let recording;
@@ -82,7 +89,7 @@
     button.style.background = active ? '#be263c' : '#08765c';
     button.disabled = false;
   }
-  display('');
+  display('準備未確認｜右上の拡張アイコンを押してください');
 
   const pad = n => String(n).padStart(2, '0');
   function download(blob, name) {
@@ -167,7 +174,7 @@
       }
       for (let n = 3; n > 0; n--) {
         setState('countdown', '録画開始まで ' + n + '秒');
-        status.textContent = '録画開始まで ' + n + '秒';
+        status.textContent = '録画開始まで ' + n + '秒' + (isReview ? '｜F8 で停止' : '');
         updateBadge(String(n));
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
@@ -182,8 +189,12 @@
       setState('preparing', '準備中');
       const result = await chrome.runtime.sendMessage({ type: 'record' });
       if (!result?.streamId) {
-        throw new Error((result?.error || '録画用IDを取得できません') +
-          '\nこのタブで拡張アイコンを押してから再試行してください。');
+        readiness('false');
+        const reason = result?.error || '録画用IDを取得できません';
+        const hint = /not been invoked|activeTab|permission/i.test(reason)
+          ? 'このタブの録画許可を確認できません。' + guide + '\n「録画準備OK」が出たら、もう一度開始してください。'
+          : '録画を開始できません。他の録画が実行中でないか確認してください。';
+        throw new Error(hint + '\n詳細：' + reason);
       }
       // Hide before capture so the first frame does not include the controls.
       showBar(false);
@@ -276,6 +287,7 @@
         if (recorder.state !== 'inactive') recorder.stop();
       };
       recorder.start(1000);
+      readiness('true');
       recording = recorder;
       if (rehearsal) {
         cutoff = setTimeout(() => {
@@ -291,7 +303,12 @@
     } catch (error) {
       release();
       hideControls = false;
-      display(String(error));
+      if (error.name === 'NotAllowedError') {
+        readiness('false');
+        display(guide + '\n詳細：' + error);
+      } else {
+        display(error.message || String(error));
+      }
     }
   }
 
@@ -317,7 +334,7 @@
   test.addEventListener('click', beginReview);
   // Page-level keys for automation clients unable to send browser shortcuts.
   window.addEventListener('keydown', event => {
-    if (!review || !recording || !event.isTrusted || event.altKey || event.ctrlKey ||
+    if (!recording || !event.isTrusted || event.altKey || event.ctrlKey ||
         event.metaKey || event.shiftKey || !['F8', 'F9', 'F10'].includes(event.key)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -330,6 +347,17 @@
   mark.addEventListener('click', () => edit?.('add-marker'));
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (location.origin !== 'https://chatgpt.com') return;
+    if (message?.type === 'action-invoked') {
+      if (recording && !button.disabled) {
+        hideControls = false;
+        showBar(true);
+      } else if (!button.disabled) {
+        readiness('true');
+        display(readyText);
+      }
+      reply(true);
+      return;
+    }
     if (message?.type === 'toggle-pause' || message?.type === 'add-marker') {
       reply(true);
       edit?.(message.type);

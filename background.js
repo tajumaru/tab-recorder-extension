@@ -1,14 +1,18 @@
-// Clicking the action grants access to this tab. Recording starts only in the page.
-chrome.action.onClicked.addListener(() => {});
-
-chrome.commands.onCommand.addListener((command, tab) => {
-  if (!['toggle-recording', 'toggle-controls', 'toggle-pause', 'add-marker'].includes(command) ||
-      !tab?.active || !Number.isInteger(tab.id)) return;
+function notifyTab(tab, type) {
+  if (!tab?.active || !Number.isInteger(tab.id)) return;
   // Without tabs permission the URL may be unavailable. Only ChatGPT has a receiver.
   if (tab.url && !tab.url.startsWith('https://chatgpt.com/')) return;
-  chrome.tabs.sendMessage(tab.id, { type: command }, { frameId: 0 }).catch(error => {
+  chrome.tabs.sendMessage(tab.id, { type }, { frameId: 0 }).catch(error => {
     if (!error.message.includes('Receiving end does not exist')) console.error(error);
   });
+}
+
+// Do not request or cache a short-lived stream ID until recording actually starts.
+chrome.action.onClicked.addListener(tab => notifyTab(tab, 'action-invoked'));
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (['toggle-recording', 'toggle-controls', 'toggle-pause', 'add-marker'].includes(command)) {
+    notifyTab(tab, command);
+  }
 });
 
 // Also clear the badge if the page disappears before MediaRecorder stops.
