@@ -79,9 +79,9 @@ def convert(source, binary):
 def watch(folder, binary):
     if not folder.is_dir():
         raise SystemExit('ダウンロード先を確認してください')
-    name = re.compile(r'rec-\d{8}-\d{6}-review(?: \(\d+\))?\.webm')
+    name = re.compile(r'rec-\d{8}-\d{6}-(?:review|rehearsal)(?: \(\d+\))?\.webm')
     def files():
-        return {p for p in folder.glob('rec-*-review*.webm') if name.fullmatch(p.name)}
+        return {p for p in folder.glob('rec-*.webm') if name.fullmatch(p.name)}
     seen = files()
     sizes = {}
     deadline = time.monotonic() + 7200

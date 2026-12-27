@@ -29,7 +29,9 @@
   const demo = button.cloneNode();
   label(demo, '審査用録画開始');
   demo.style.cssText += ';grid-column:1/-1;background:#225988;padding:0 12px';
-  bar.append(status, button, extra, demo, retry);
+  const test = demo.cloneNode();
+  label(test, '8秒リハーサル');
+  bar.append(status, button, extra, demo, test, retry);
   document.body.append(bar);
   const state = document.createElement('span');
   state.style.cssText = 'position:fixed;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none';
@@ -68,6 +70,8 @@
 
   function display(text, active = false) {
     demo.style.display = active ? 'none' : 'block';
+    test.style.display = demo.style.display;
+    test.disabled = active;
     demo.disabled = active;
     setState(active ? 'recording' : 'idle', active ? '録画中' : text || '待機中');
     extra.style.display = active ? 'flex' : 'none';
@@ -97,7 +101,7 @@
     const time = [date.getHours(), date.getMinutes(), date.getSeconds()];
     const title = Array.from(document.title.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
       .replace(/\s+/g, ' ').trim()).slice(0, 48).join('').replace(/[. ]+$/, '') || 'ChatGPT';
-    const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + (isReview ? 'review' : title);
+    const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + (isReview || title);
     download(blob, base + '.webm');
     if (markers.length) {
       const lines = markers.map((ms, i) => {
@@ -129,12 +133,13 @@
   }
 
   async function start(isReview = false) {
-    demo.disabled = true;
+    demo.disabled = test.disabled = true;
+    const rehearsal = isReview === 'rehearsal';
     status.hidden = false;
     retry.style.display = 'none';
     retry.onclick = null;
     setState('countdown', 'カウントダウン中');
-    let stream, audio, timer, failure, feedback;
+    let stream, audio, timer, failure, feedback, cutoff;
     const hover = new AbortController();
     const release = () => {
       if (review) {
@@ -147,6 +152,7 @@
       stream?.getTracks().forEach(track => track.stop());
       audio?.close().catch(error => { status.textContent += '\n' + error; });
       clearTimeout(feedback);
+      clearTimeout(cutoff);
       updateBadge('');
       edit = undefined;
       recording = undefined;
@@ -211,7 +217,7 @@
           setState(recorder.state, (recorder.state === 'paused' ? '一時停止中' : '録画中') + ' マーカー' + markers.length + '件');
           updateBadge('M');
           feedback = setTimeout(badge, 700);
-        } else {
+        } else if (!rehearsal) {
           if (recorder.state === 'recording') {
             const at = position();
             recorder.pause();
@@ -262,6 +268,12 @@
       };
       recorder.start(1000);
       recording = recorder;
+      if (rehearsal) {
+        cutoff = setTimeout(() => {
+          if (recorder.state === 'recording') recorder.stop();
+        }, 8000);
+      }
+      pause.disabled = rehearsal;
       started = performance.now();
       label(pause, '一時停止');
       badge();
@@ -287,11 +299,13 @@
     }
   }
 
-  demo.addEventListener('click', event => {
+  function beginReview(event) {
     if (!event.isTrusted || recording || button.disabled) return;
     button.disabled = true;
-    start(true);
-  });
+    start(event.currentTarget === test ? 'rehearsal' : 'review');
+  }
+  demo.addEventListener('click', beginReview);
+  test.addEventListener('click', beginReview);
   // Page-level keys for automation clients unable to send browser shortcuts.
   window.addEventListener('keydown', event => {
     if (!review || !recording || !event.isTrusted || event.altKey || event.ctrlKey ||
