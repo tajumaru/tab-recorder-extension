@@ -1,6 +1,15 @@
 // Clicking the action grants access to this tab. Recording starts only in the page.
 chrome.action.onClicked.addListener(() => {});
 
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command !== 'toggle-recording' || !tab?.active || !Number.isInteger(tab.id)) return;
+  // Without tabs permission the URL may be unavailable. Only ChatGPT has a receiver.
+  if (tab.url && !tab.url.startsWith('https://chatgpt.com/')) return;
+  chrome.tabs.sendMessage(tab.id, { type: command }, { frameId: 0 }).catch(error => {
+    if (!error.message.includes('Receiving end does not exist')) console.error(error);
+  });
+});
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const id = sender.tab?.id;
   if (message?.type !== 'record' || sender.frameId !== 0 ||

@@ -11,7 +11,12 @@
   document.body.append(bar);
 
   let recording;
+  function showBar(visible) {
+    bar.style.display = visible ? 'flex' : 'none';
+  }
+
   function display(text, active = false) {
+    showBar(!active);
     status.textContent = text;
     status.hidden = !text;
     const label = active ? '録画停止' : '録画開始';
@@ -56,7 +61,9 @@
     status.hidden = false;
     status.textContent = '準備中';
     let stream, audio, timer, failure;
+    const hover = new AbortController();
     const release = () => {
+      hover.abort();
       clearInterval(timer);
       stream?.getTracks().forEach(track => track.stop());
       audio?.close().catch(error => { status.textContent += '\n' + error; });
@@ -68,6 +75,8 @@
         throw new Error((result?.error || '録画用IDを取得できません') +
           '\nこのタブで拡張アイコンを押してから再試行してください。');
       }
+      // Hide before capture so the first frame does not include the controls.
+      showBar(false);
       const mandatory = { chromeMediaSource: 'tab', chromeMediaSourceId: result.streamId };
       stream = await navigator.mediaDevices.getUserMedia({
         video: { mandatory }, audio: { mandatory }
@@ -79,8 +88,24 @@
       const chunks = [];
       const date = new Date();
       const started = performance.now();
+      function updateTime() {
+        const seconds = Math.floor((performance.now() - started) / 1000);
+        status.textContent = '録画中 ' + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
+      }
+      const options = { capture: true, signal: hover.signal };
+      window.addEventListener('mousemove', event => {
+        const inside = event.clientX >= window.innerWidth - 300 && event.clientY < 100;
+        if (inside && bar.style.display === 'none') updateTime();
+        showBar(inside);
+      }, options);
+      document.documentElement.addEventListener('mouseleave', () => showBar(false), {
+        signal: hover.signal
+      });
       recorder.ondataavailable = event => chunks.push(event.data);
       recorder.onerror = event => {
+        hover.abort();
+        clearInterval(timer);
+        showBar(true);
         failure = String(event.error);
         status.textContent = failure;
       };
@@ -99,23 +124,29 @@
       recorder.start(1000);
       recording = recorder;
       display('録画中 00:00', true);
-      timer = setInterval(() => {
-        const seconds = Math.floor((performance.now() - started) / 1000);
-        if (!failure) status.textContent = '録画中 ' + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
-      }, 1000);
+      timer = setInterval(updateTime, 1000);
     } catch (error) {
       release();
       display(String(error));
     }
   }
 
-  button.addEventListener('click', () => {
+  function toggleRecording() {
+    if (button.disabled) return;
     button.disabled = true;
     if (!recording) return start();
     try {
       recording.stop();
     } catch (error) {
       display(String(error), true);
+      showBar(true);
     }
+  }
+
+  button.addEventListener('click', toggleRecording);
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (message?.type !== 'toggle-recording' || location.origin !== 'https://chatgpt.com') return;
+    reply(true);
+    toggleRecording();
   });
 })();
