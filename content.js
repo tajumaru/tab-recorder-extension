@@ -8,6 +8,7 @@
   button.type = 'button';
   button.style.cssText = 'flex:none;height:52px;min-width:120px;border:0;border-radius:10px;color:white;font:bold 17px system-ui;cursor:pointer';
   bar.id = 'tab-recorder-controls';
+  bar.style.gridTemplateColumns = 'minmax(0,1fr) auto';
   bar.setAttribute('role', 'group');
   bar.setAttribute('aria-label', 'タブ録画');
   status.id = 'tab-recorder-status';
@@ -31,7 +32,27 @@
   demo.style.cssText += ';grid-column:1/-1;background:#225988;padding:0 12px';
   const test = demo.cloneNode();
   label(test, '8秒リハーサル');
-  bar.append(status, button, extra, demo, test, retry);
+  const logo = document.createElement('span');
+  logo.style.cssText = 'grid-column:1/-1;font-size:13px';
+  logo.setAttribute('role', 'status');
+  bar.append(status, button, extra, demo, test, retry, logo);
+
+  // Only inspect the newest sent app mention. Composer icons can be unrelated.
+  function checkSentLogo() {
+    const links = Array.from(document.querySelectorAll('a[href*="/plugins/plugin_asdk_app_"]'))
+      .filter(el => !el.closest('nav, aside, form, [contenteditable="true"], [data-message-author-role="assistant"]'));
+    const link = links[links.length - 1];
+    const image = link?.querySelector('img') || link?.parentElement?.querySelector(':scope > img');
+    const result = !link ? '' : !image ? '確認できません' :
+      !image.complete ? '読み込み中' : image.naturalWidth ? '読み込み済み' : '画像エラー';
+    const text = result ? '送信済みのアプリ画像：' + result : '';
+    if (logo.textContent !== text) {
+      logo.textContent = text;
+      bar.dataset.appImage = result;
+    }
+    logo.hidden = !text || bar.dataset.state !== 'idle';
+  }
+  setInterval(checkSentLogo, 1500);
   document.body.append(bar);
   const state = document.createElement('span');
   state.style.cssText = 'position:fixed;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none';
@@ -45,6 +66,7 @@
   readiness('unknown');
   function setState(value, text) {
     bar.dataset.state = value;
+    logo.hidden = value !== 'idle' || !logo.textContent;
     const ready = value === 'idle' && bar.dataset.ready === 'true' && text !== readyText;
     state.textContent = 'タブ録画状態：' + text + (ready ? '。' + readyText : '');
   }
@@ -109,7 +131,7 @@
     const title = Array.from(document.title.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
       .replace(/\s+/g, ' ').trim()).slice(0, 48).join('').replace(/[. ]+$/, '') || 'ChatGPT';
     const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + (isReview || title);
-    download(blob, base + '.webm');
+    const parts = [blob];
     if (markers.length) {
       const lines = markers.map(({ms, note}) => {
         const sec = Math.floor(ms / 1000);
@@ -119,8 +141,18 @@
       const file = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/plain;charset=utf-8' });
       retry.onclick = () => download(file, base + '.txt');
       retry.style.display = 'block';
-      retry.onclick();
+      // EBML Void is skipped by WebM players. The footer locates the UTF-8 notes
+      // without loading the entire recording in the local converter.
+      const footer = new Uint8Array(12);
+      new DataView(footer.buffer).setUint32(0, file.size);
+      footer.set(new TextEncoder().encode('TABMARK1'), 4);
+      const size = file.size + footer.length;
+      if (size >= 0x0fffffff) throw new Error('マーカーデータが大きすぎます');
+      const header = new Uint8Array([0xec, 0, 0, 0, 0]);
+      new DataView(header.buffer).setUint32(1, 0x10000000 + size);
+      parts.push(header, file, footer);
     }
+    download(new Blob(parts, { type: 'video/webm' }), base + '.webm');
   }
 
   function createRecorder(stream) {

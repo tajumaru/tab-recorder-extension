@@ -42,16 +42,51 @@ def seconds(timestamp):
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def contact_sheet(source, video, binary, duration, black):
-    points = [(0, '冒頭'), (max(0, duration - .15), '末尾')]
-    points += [(float(a), '黒画面候補') for a, _ in black]
+def marker_lines(source):
+    with source.open('rb') as f:
+        length = f.seek(0, 2)
+        if length >= 17:
+            f.seek(-12, 2)
+            size = int.from_bytes(f.read(4), 'big')
+            if f.read(8) == b'TABMARK1' and size <= min(length - 17, 16_000_000):
+                f.seek(-17 - size, 2)
+                if f.read(5) == b'\xec' + (0x10000000 + size + 12).to_bytes(4, 'big'):
+                    return f.read(size).decode('utf-8-sig', errors='replace').splitlines()
     sidecar = source.with_suffix('.txt')
     if sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size < 1000000:
-        lines = sidecar.read_text(encoding='utf-8-sig', errors='replace').splitlines()
-        for line in lines:
-            match = re.fullmatch(r'([0-9]{2,3}:[0-5]\d:[0-5]\d\.\d{3})\t(画像エラー \d+件|マーカー \d+)', line)
-            if match:
-                points.append((seconds(match[1]), match[2]))
+        return sidecar.read_text(encoding='utf-8-sig', errors='replace').splitlines()
+    return []
+
+
+def side_bars(source, binary):
+    # Measure each source frame. Keep the full width on uncertain or asymmetric edges.
+    log = run(binary, '-nostats', '-f', 'matroska', '-i', source, '-an',
+              '-vf', 'cropdetect=limit=19:round=2:reset=1:skip=0', '-f', 'null', '-')
+    size = re.search(r'Video: .*?\b(\d{2,5})x(\d{2,5})\b', log)
+    edges = re.findall(r'x1:(-?\d+) x2:(-?\d+) y1:(-?\d+) y2:(-?\d+)', log)
+    if not size or len(edges) < 3:
+        return 0, 0
+    width, height = map(int, size.groups())
+    margins = []
+    for edge in edges:
+        x1, x2, y1, y2 = map(int, edge)
+        left, right = x1, width - 1 - x2
+        if (y1 > 2 or y2 < height - 3 or min(left, right) < 4 or
+                max(left, right) > width * .15 or abs(left - right) > 4):
+            return 0, 0
+        margins.append((left, right))
+    if any(max(values) - min(values) > 4 for values in zip(*margins)):
+        return 0, 0
+    return tuple(min(values) // 2 * 2 for values in zip(*margins))
+
+
+def contact_sheet(source, video, binary, duration, black):
+    points = [(0, '冒頭'), (max(0, duration - .15), '末尾')]
+    for line in marker_lines(source):
+        match = re.fullmatch(r'([0-9]{2,3}:[0-5]\d:[0-5]\d\.\d{3})\t(画像エラー \d+件|マーカー \d+)', line)
+        if match:
+            points.append((seconds(match[1]), match[2]))
+    points += [(float(a), '黒画面候補') for a, _ in black]
     pages = ['<!doctype html><html lang="ja"><meta charset="utf-8">',
              '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'">',
              '<title>撮り直し確認</title><style>body{font:16px system-ui;margin:4%;background:#fafafa;color:#132638}'
@@ -95,9 +130,11 @@ def convert(source, binary):
         raise FileExistsError('同名の出力があります。上書きしません。')
     temp = folder / (uuid.uuid4().hex + '.mp4')
     try:
+        left, right = side_bars(source, binary)
+        crop = f'crop=iw-{left + right}:ih:{left}:0,' if left else ''
         run(binary, '-v', 'error', '-xerror', '-f', 'matroska', '-i', source,
             '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1',
-            '-vf', 'fps=30,pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p',
+            '-vf', crop + 'fps=30,pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p',
             '-c:v', 'libx264', '-threads', '4', '-preset', 'veryfast', '-crf', '18',
             '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-n', temp)
         log = run(binary, '-nostats', '-xerror', '-i', temp, '-map', '0:v:0',
@@ -110,6 +147,8 @@ def convert(source, binary):
         black = re.findall(r'black_start:([\d.]+) black_end:([\d.]+)', log)
         lines = ['審査用動画の検査結果', 'MP4の全体再生検査に成功',
                  '長さ ' + duration[1], '解像度 ' + size[1],
+                 f'黒帯の除去 左{left}px・右{right}px（拡大なし）',
+                 f'マーカー・画像エラー記録 {len(marker_lines(source))}件',
                  f'容量 {temp.stat().st_size / 1048576:.2f} MiB',
                  '音声トラック ' + ('あり' if 'Audio: aac' in log else 'なし'),
                  f'1秒以上の黒画面候補 {len(black)}件']
