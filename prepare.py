@@ -64,12 +64,18 @@ def contact_sheet(source, video, binary, duration, black):
         pages.append(f'<h2>{note}　{at:.2f}秒</h2><section>')
         for delta in (-1, 0, 1):
             t = max(0, min(duration - .1, at + delta))
-            if t not in cache:
+            # Audio can outlast the video. Seek slightly earlier if no frame exists.
+            for attempt in range(5):
+                if t in cache:
+                    break
                 data = subprocess.check_output([binary, '-nostdin', '-v', 'error', '-ss', str(t),
                     '-i', str(video), '-frames:v', '1', '-vf', r'scale=min(480\,iw):-2',
-                    '-c:v', 'mjpeg', '-f', 'image2pipe', '-'])
-                cache[t] = base64.b64encode(data).decode('ascii')
-            pages.append(f'<figure><img alt="画像なし" src="data:image/jpeg;base64,{cache[t]}">'
+                    '-c:v', 'png', '-f', 'image2pipe', '-'])
+                if data or not t or attempt == 4:
+                    cache[t] = base64.b64encode(data).decode('ascii')
+                    break
+                t = max(0, t - .25 * 2**attempt)
+            pages.append(f'<figure><img alt="画像なし" src="data:image/png;base64,{cache[t]}">'
                          f'<figcaption>{t:.2f}秒</figcaption></figure>')
         pages.append('</section>')
     path = video.with_name(video.stem + '-check.html')
@@ -140,7 +146,7 @@ def watch(folder, binary):
                     continue
                 seen.add(p)
                 convert(p, binary)
-            except (OSError, ValueError, RuntimeError) as error:
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 print('変換失敗', p.name, error, flush=True)
 
 
