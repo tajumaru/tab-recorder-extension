@@ -2,7 +2,7 @@
 chrome.action.onClicked.addListener(() => {});
 
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (!['toggle-recording', 'toggle-controls'].includes(command) ||
+  if (!['toggle-recording', 'toggle-controls', 'toggle-pause', 'add-marker'].includes(command) ||
       !tab?.active || !Number.isInteger(tab.id)) return;
   // Without tabs permission the URL may be unavailable. Only ChatGPT has a receiver.
   if (tab.url && !tab.url.startsWith('https://chatgpt.com/')) return;
@@ -25,9 +25,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.frameId !== 0 ||
       sender.origin !== 'https://chatgpt.com' || !Number.isInteger(id)) return;
   if (message?.type === 'badge') {
+    const text = ['', '1', '2', '3', 'REC', 'II', 'M'].includes(message.text) ? message.text : '';
     Promise.all([
-      chrome.action.setBadgeBackgroundColor({ tabId: id, color: '#c00020' }),
-      chrome.action.setBadgeText({ tabId: id, text: message.active ? 'REC' : '' })
+      chrome.action.setBadgeBackgroundColor({ tabId: id, color: text === 'REC' ? '#c00020' : '#155693' }),
+      chrome.action.setBadgeText({ tabId: id, text })
     ]).then(() => reply({}), error => reply({ error: String(error) }));
     return true;
   }

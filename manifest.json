@@ -1,8 +1,16 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT タブ録画",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "commands": {
+    "toggle-pause": {
+      "suggested_key": { "default": "Alt+Shift+P" },
+      "description": "録画の一時停止と再開"
+    },
+    "add-marker": {
+      "suggested_key": { "default": "Alt+Shift+M" },
+      "description": "編集マーカーを追加"
+    },
     "toggle-controls": {
       "suggested_key": { "default": "Alt+Shift+H" },
       "description": "操作バーの完全非表示を切り替える"

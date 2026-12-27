@@ -7,20 +7,48 @@
   const button = document.createElement('button');
   button.type = 'button';
   button.style.cssText = 'flex:none;height:52px;min-width:120px;border:0;border-radius:10px;color:white;font:bold 17px system-ui;cursor:pointer';
-  bar.append(status, button);
+  bar.id = 'tab-recorder-controls';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'タブ録画');
+  status.id = 'tab-recorder-status';
+  const extra = document.createElement('div');
+  extra.style.cssText = 'display:none;gap:8px;grid-column:1/-1;justify-content:flex-end';
+  const pause = button.cloneNode();
+  const mark = button.cloneNode();
+  function label(control, text) {
+    control.textContent = text;
+    control.setAttribute('aria-label', text);
+  }
+  label(mark, 'マーカー追加');
+  for (const control of [pause, mark]) control.style.background = '#225988';
+  extra.append(pause, mark);
+  const retry = button.cloneNode();
+  label(retry, 'マーカー保存');
+  retry.style.cssText += ';display:none;background:#225988;grid-column:1/-1';
+  button.style.justifySelf = 'end';
+  bar.append(status, button, extra, retry);
   document.body.append(bar);
+  const state = document.createElement('span');
+  state.style.cssText = 'position:fixed;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none';
+  state.setAttribute('role', 'status');
+  document.body.append(state);
+  function setState(value, text) {
+    bar.dataset.state = value;
+    state.textContent = 'タブ録画状態：' + text;
+  }
 
   let recording;
+  let edit;
   let hideControls = false;
   let barVisible = true;
   function showBar(visible) {
     barVisible = visible;
-    bar.style.display = visible && !hideControls ? 'flex' : 'none';
+    bar.style.display = visible && !hideControls ? 'grid' : 'none';
   }
 
-  async function updateBadge(active) {
+  async function updateBadge(text) {
     try {
-      const result = await chrome.runtime.sendMessage({ type: 'badge', active });
+      const result = await chrome.runtime.sendMessage({ type: 'badge', text });
       if (result?.error) throw new Error(result.error);
     } catch (error) {
       console.error(error);
@@ -34,29 +62,47 @@
   }
 
   function display(text, active = false) {
+    setState(active ? 'recording' : 'idle', active ? '録画中' : text || '待機中');
+    extra.style.display = active ? 'flex' : 'none';
     showBar(!active);
     status.textContent = text;
     status.hidden = !text;
-    const label = active ? '録画停止' : '録画開始';
-    button.textContent = label;
-    button.setAttribute('aria-label', label);
+    label(button, active ? '録画停止' : '録画開始');
     button.style.background = active ? '#be263c' : '#08765c';
     button.disabled = false;
   }
   display('');
 
   const pad = n => String(n).padStart(2, '0');
-  function save(chunks, date) {
-    const blob = new Blob(chunks, { type: 'video/webm' });
-    if (!blob.size) throw new Error('録画データが空です');
+  function download(blob, name) {
     const link = document.createElement('a');
-    const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
-    const time = [date.getHours(), date.getMinutes(), date.getSeconds()];
-    link.download = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '.webm';
+    link.download = name;
     const url = URL.createObjectURL(blob);
     link.href = url;
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     link.click();
+  }
+
+  function save(chunks, date, markers) {
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    if (!blob.size) throw new Error('録画データが空です');
+    const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
+    const time = [date.getHours(), date.getMinutes(), date.getSeconds()];
+    const title = Array.from(document.title.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
+      .replace(/\s+/g, ' ').trim()).slice(0, 48).join('').replace(/[. ]+$/, '') || 'ChatGPT';
+    const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + title;
+    download(blob, base + '.webm');
+    if (markers.length) {
+      const lines = markers.map((ms, i) => {
+        const sec = Math.floor(ms / 1000);
+        return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map(pad).join(':')
+          + '.' + String(ms % 1000).padStart(3, '0') + '\tマーカー ' + (i + 1);
+      });
+      const file = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/plain;charset=utf-8' });
+      retry.onclick = () => download(file, base + '.txt');
+      retry.style.display = 'block';
+      retry.onclick();
+    }
   }
 
   function createRecorder(stream) {
@@ -77,18 +123,29 @@
 
   async function start() {
     status.hidden = false;
-    status.textContent = '準備中';
-    let stream, audio, timer, failure;
+    retry.style.display = 'none';
+    retry.onclick = null;
+    setState('countdown', 'カウントダウン中');
+    let stream, audio, timer, failure, feedback;
     const hover = new AbortController();
     const release = () => {
       hover.abort();
       clearInterval(timer);
       stream?.getTracks().forEach(track => track.stop());
       audio?.close().catch(error => { status.textContent += '\n' + error; });
-      if (recording) updateBadge(false);
+      clearTimeout(feedback);
+      updateBadge('');
+      edit = undefined;
       recording = undefined;
     };
     try {
+      for (let n = 3; n > 0; n--) {
+        status.textContent = '録画開始まで ' + n + '秒';
+        updateBadge(String(n));
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      status.textContent = '準備中';
+      setState('preparing', '準備中');
       const result = await chrome.runtime.sendMessage({ type: 'record' });
       if (!result?.streamId) {
         throw new Error((result?.error || '録画用IDを取得できません') +
@@ -106,15 +163,47 @@
       const recorder = createRecorder(stream);
       const chunks = [];
       const date = new Date();
-      const started = performance.now();
+      const markers = [];
+      let started = performance.now();
+      let elapsed = 0;
+      const position = () => elapsed + (recorder.state === 'recording' ? performance.now() - started : 0);
+      const badge = () => updateBadge(recorder.state === 'paused' ? 'II' : 'REC');
       function updateTime() {
-        const seconds = Math.floor((performance.now() - started) / 1000);
-        status.textContent = '録画中 ' + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
+        if (recorder.state === 'inactive') return;
+        const seconds = Math.floor(position() / 1000);
+        status.textContent = (recorder.state === 'paused' ? '一時停止中 ' : '録画中 ')
+          + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60)
+          + (markers.length ? '  🚩' + markers.length : '');
       }
+      edit = command => {
+        if (button.disabled || recorder.state === 'inactive') return;
+        clearTimeout(feedback);
+        if (command === 'add-marker') {
+          markers.push(Math.floor(position()));
+          setState(recorder.state, (recorder.state === 'paused' ? '一時停止中' : '録画中') + ' マーカー' + markers.length + '件');
+          updateBadge('M');
+          feedback = setTimeout(badge, 700);
+        } else {
+          if (recorder.state === 'recording') {
+            const at = position();
+            recorder.pause();
+            elapsed = at;
+          } else {
+            recorder.resume();
+            started = performance.now();
+          }
+          setState(recorder.state, recorder.state === 'paused' ? '一時停止中' : '録画中');
+          label(pause, recorder.state === 'paused' ? '録画再開' : '一時停止');
+          badge();
+          showBar(false);
+        }
+        updateTime();
+      };
       const options = { capture: true, signal: hover.signal };
       window.addEventListener('mousemove', event => {
         if (hideControls) return;
-        const inside = event.clientX >= window.innerWidth - 300 && event.clientY < 100;
+        const inside = bar.contains(event.target) ||
+          (event.clientX >= window.innerWidth - 300 && event.clientY < 140);
         if (inside && bar.style.display === 'none') updateTime();
         showBar(inside);
       }, options);
@@ -133,21 +222,23 @@
       recorder.onstop = () => {
         release();
         try {
-          save(chunks, date);
-          display(failure || '保存しました');
+          save(chunks, date, markers);
+          display(failure || ('保存しました' + (markers.length ? '（マーカー' + markers.length + '件）' : '')));
         } catch (error) {
           hideControls = false;
           display([failure, String(error)].filter(Boolean).join('\n'));
         }
       };
       stream.getVideoTracks()[0].onended = () => {
-        if (recorder.state === 'recording') recorder.stop();
+        if (recorder.state !== 'inactive') recorder.stop();
       };
       recorder.start(1000);
       recording = recorder;
-      updateBadge(true);
+      started = performance.now();
+      label(pause, '一時停止');
+      badge();
       display('録画中 00:00', true);
-      timer = setInterval(updateTime, 1000);
+      timer = setInterval(updateTime, 250);
     } catch (error) {
       release();
       hideControls = false;
@@ -169,8 +260,15 @@
   }
 
   button.addEventListener('click', toggleRecording);
+  pause.addEventListener('click', () => edit?.('toggle-pause'));
+  mark.addEventListener('click', () => edit?.('add-marker'));
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (location.origin !== 'https://chatgpt.com') return;
+    if (message?.type === 'toggle-pause' || message?.type === 'add-marker') {
+      reply(true);
+      edit?.(message.type);
+      return;
+    }
     if (message?.type === 'toggle-controls') {
       hideControls = !hideControls;
       showBar(recording ? !hideControls : barVisible);
