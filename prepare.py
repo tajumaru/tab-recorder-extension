@@ -1,5 +1,6 @@
 """Local conversion for review recordings. No network services or uploads."""
 import argparse
+import base64
 import hashlib
 from pathlib import Path
 import re
@@ -36,6 +37,46 @@ def run(binary, *args):
     return result.stderr
 
 
+def seconds(timestamp):
+    h, m, s = timestamp.split(':')
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def contact_sheet(source, video, binary, duration, black):
+    points = [(0, '冒頭'), (max(0, duration - .15), '末尾')]
+    points += [(float(a), '黒画面候補') for a, _ in black]
+    sidecar = source.with_suffix('.txt')
+    if sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size < 1000000:
+        lines = sidecar.read_text(encoding='utf-8-sig', errors='replace').splitlines()
+        for line in lines:
+            match = re.fullmatch(r'([0-9]{2,3}:[0-5]\d:[0-5]\d\.\d{3})\t(画像エラー \d+件|マーカー \d+)', line)
+            if match:
+                points.append((seconds(match[1]), match[2]))
+    pages = ['<!doctype html><html lang="ja"><meta charset="utf-8">',
+             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'">',
+             '<title>撮り直し確認</title><style>body{font:16px system-ui;margin:4%;background:#fafafa;color:#132638}'
+             'section{display:flex;gap:1%}figure{width:32%;margin:0}img{width:100%}</style>',
+             '<h1>撮り直し確認</h1><p>画面全体の静止画です。時刻は動画の先頭からの秒数です。提出用の動画だけを共有してください。</p>']
+    if len(points) > 40:
+        pages.append('<p>確認箇所が多いため、冒頭・末尾を含む40件まで表示します。</p>')
+    cache = {}
+    for at, note in sorted(points[:40]):
+        pages.append(f'<h2>{note}　{at:.2f}秒</h2><section>')
+        for delta in (-1, 0, 1):
+            t = max(0, min(duration - .1, at + delta))
+            if t not in cache:
+                data = subprocess.check_output([binary, '-nostdin', '-v', 'error', '-ss', str(t),
+                    '-i', str(video), '-frames:v', '1', '-vf', r'scale=min(480\,iw):-2',
+                    '-c:v', 'mjpeg', '-f', 'image2pipe', '-'])
+                cache[t] = base64.b64encode(data).decode('ascii')
+            pages.append(f'<figure><img alt="画像なし" src="data:image/jpeg;base64,{cache[t]}">'
+                         f'<figcaption>{t:.2f}秒</figcaption></figure>')
+        pages.append('</section>')
+    path = video.with_name(video.stem + '-check.html')
+    with path.open('x', encoding='utf-8') as out:
+        out.write('\n'.join(pages) + '</html>')
+
+
 def convert(source, binary):
     source = source.resolve(strict=True)
     if source.suffix.lower() != '.webm' or not source.is_file():
@@ -44,7 +85,7 @@ def convert(source, binary):
     folder.mkdir(exist_ok=True)
     video = folder / (source.stem + '.mp4')
     report = folder / (source.stem + '-report.txt')
-    if video.exists() or report.exists():
+    if video.exists() or report.exists() or (folder / (source.stem + '-check.html')).exists():
         raise FileExistsError('同名の出力があります。上書きしません。')
     temp = folder / (uuid.uuid4().hex + '.mp4')
     try:
@@ -71,6 +112,7 @@ def convert(source, binary):
         with report.open('x', encoding='utf-8-sig') as out:
             out.write('\n'.join(lines))
         temp.rename(video)
+        contact_sheet(source, video, binary, seconds(duration[1]), black)
         print(video, flush=True)
     finally:
         temp.unlink(missing_ok=True)

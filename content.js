@@ -104,10 +104,10 @@
     const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + (isReview || title);
     download(blob, base + '.webm');
     if (markers.length) {
-      const lines = markers.map((ms, i) => {
+      const lines = markers.map(({ms, note}) => {
         const sec = Math.floor(ms / 1000);
         return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map(pad).join(':')
-          + '.' + String(ms % 1000).padStart(3, '0') + '\tマーカー ' + (i + 1);
+          + '.' + String(ms % 1000).padStart(3, '0') + '\t' + note;
       });
       const file = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/plain;charset=utf-8' });
       retry.onclick = () => download(file, base + '.txt');
@@ -198,12 +198,21 @@
       const chunks = [];
       const date = new Date();
       const markers = [];
+      let manual = 0;
+      let previousBroken = 0;
       let started = performance.now();
       let elapsed = 0;
       const position = () => elapsed + (recorder.state === 'recording' ? performance.now() - started : 0);
       const badge = () => updateBadge(recorder.state === 'paused' ? 'II' : 'REC');
       function updateTime() {
         if (recorder.state === 'inactive') return;
+        if (review && recorder.state === 'recording') {
+          const count = Number(bar.dataset.brokenImages || 0);
+          if (count > previousBroken) {
+            markers.push({ms: Math.floor(position()), note: '画像エラー ' + count + '件'});
+          }
+          previousBroken = count;
+        }
         const seconds = Math.floor(position() / 1000);
         status.textContent = (recorder.state === 'paused' ? '一時停止中 ' : '録画中 ')
           + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60)
@@ -213,7 +222,7 @@
         if (button.disabled || recorder.state === 'inactive') return;
         clearTimeout(feedback);
         if (command === 'add-marker') {
-          markers.push(Math.floor(position()));
+          markers.push({ms: Math.floor(position()), note: 'マーカー ' + (++manual)});
           setState(recorder.state, (recorder.state === 'paused' ? '一時停止中' : '録画中') + ' マーカー' + markers.length + '件');
           updateBadge('M');
           feedback = setTimeout(badge, 700);

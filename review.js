@@ -4,6 +4,9 @@ function createReview(controls) {
     '#stage-slideover-sidebar', '#stage-sidebar-tiny-bar',
     '[data-testid="accounts-profile-button"]', '[data-testid="profile-button"]',
     'nav[aria-label*="履歴"]', 'nav[aria-label*="Chat history"]',
+    'body:not(:has([data-message-author-role])) main h1',
+    'body:not(:has([data-message-author-role])) main h2',
+    'body:not(:has([data-message-author-role])) main [data-testid="welcome-message"]',
     '[data-testid="sidebar"]', 'a[href^="/c/"]:not(main a)'
   ].join(',');
   const style = document.createElement('style');
@@ -18,10 +21,17 @@ function createReview(controls) {
   function mask() {
     frame = 0;
     privateText.clear();
-    const walker = document.createTreeWalker(document.querySelector('main') || document.body, NodeFilter.SHOW_TEXT);
+    const emptyChat = !document.querySelector('[data-message-author-role]');
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node; (node = walker.nextNode());) {
-      if (!node.data.includes('@') && !node.data.includes('0')) continue;
       if (node.parentElement.closest('script,style,noscript') || controls.contains(node)) continue;
+      if (emptyChat && /さん[、！!。]|お会いできて|welcome back|good to see you/i.test(node.data)) {
+        const range = new Range();
+        range.selectNodeContents(node.parentElement);
+        privateText.add(range);
+        continue;
+      }
+      if (!node.data.includes('@') && !node.data.includes('0')) continue;
       for (const match of node.data.matchAll(pattern)) {
         const range = new Range();
         range.setStart(node, match.index);
