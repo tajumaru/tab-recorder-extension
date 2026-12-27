@@ -26,7 +26,10 @@
   label(retry, 'マーカー保存');
   retry.style.cssText += ';display:none;background:#225988;grid-column:1/-1';
   button.style.justifySelf = 'end';
-  bar.append(status, button, extra, retry);
+  const demo = button.cloneNode();
+  label(demo, '審査用録画開始');
+  demo.style.cssText += ';grid-column:1/-1;background:#225988;padding:0 12px';
+  bar.append(status, button, extra, demo, retry);
   document.body.append(bar);
   const state = document.createElement('span');
   state.style.cssText = 'position:fixed;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none';
@@ -38,6 +41,8 @@
   }
 
   let recording;
+  let review;
+  let previousHidden;
   let edit;
   let hideControls = false;
   let barVisible = true;
@@ -62,6 +67,8 @@
   }
 
   function display(text, active = false) {
+    demo.style.display = active ? 'none' : 'block';
+    demo.disabled = active;
     setState(active ? 'recording' : 'idle', active ? '録画中' : text || '待機中');
     extra.style.display = active ? 'flex' : 'none';
     showBar(!active);
@@ -83,14 +90,14 @@
     link.click();
   }
 
-  function save(chunks, date, markers) {
+  function save(chunks, date, markers, isReview) {
     const blob = new Blob(chunks, { type: 'video/webm' });
     if (!blob.size) throw new Error('録画データが空です');
     const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
     const time = [date.getHours(), date.getMinutes(), date.getSeconds()];
     const title = Array.from(document.title.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
       .replace(/\s+/g, ' ').trim()).slice(0, 48).join('').replace(/[. ]+$/, '') || 'ChatGPT';
-    const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + title;
+    const base = 'rec-' + day.map(pad).join('') + '-' + time.map(pad).join('') + '-' + (isReview ? 'review' : title);
     download(blob, base + '.webm');
     if (markers.length) {
       const lines = markers.map((ms, i) => {
@@ -121,7 +128,8 @@
     throw new Error(errors.join('\n'));
   }
 
-  async function start() {
+  async function start(isReview = false) {
+    demo.disabled = true;
     status.hidden = false;
     retry.style.display = 'none';
     retry.onclick = null;
@@ -129,6 +137,11 @@
     let stream, audio, timer, failure, feedback;
     const hover = new AbortController();
     const release = () => {
+      if (review) {
+        review.end();
+        review = undefined;
+        hideControls = previousHidden;
+      }
       hover.abort();
       clearInterval(timer);
       stream?.getTracks().forEach(track => track.stop());
@@ -139,10 +152,25 @@
       recording = undefined;
     };
     try {
+      if (isReview) {
+        previousHidden = hideControls;
+        review = createReview(bar);
+        setState('checking', '画像確認中');
+        status.textContent = '画像確認中';
+        await review.begin();
+      }
       for (let n = 3; n > 0; n--) {
+        setState('countdown', '録画開始まで ' + n + '秒');
         status.textContent = '録画開始まで ' + n + '秒';
         updateBadge(String(n));
         await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      if (review) {
+        const { broken, pending } = review.inspect();
+        if (broken || pending) {
+          throw new Error('録画を開始できません。画像エラー' + broken + '件、読込中' + pending + '件。画像を確認して再試行してください。');
+        }
+        hideControls = true;
       }
       status.textContent = '準備中';
       setState('preparing', '準備中');
@@ -222,7 +250,7 @@
       recorder.onstop = () => {
         release();
         try {
-          save(chunks, date, markers);
+          save(chunks, date, markers, isReview);
           display(failure || ('保存しました' + (markers.length ? '（マーカー' + markers.length + '件）' : '')));
         } catch (error) {
           hideControls = false;
@@ -259,6 +287,21 @@
     }
   }
 
+  demo.addEventListener('click', event => {
+    if (!event.isTrusted || recording || button.disabled) return;
+    button.disabled = true;
+    start(true);
+  });
+  // Page-level keys for automation clients unable to send browser shortcuts.
+  window.addEventListener('keydown', event => {
+    if (!review || !recording || !event.isTrusted || event.altKey || event.ctrlKey ||
+        event.metaKey || event.shiftKey || !['F8', 'F9', 'F10'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat) return;
+    if (event.key === 'F8') toggleRecording();
+    else edit?.(event.key === 'F9' ? 'toggle-pause' : 'add-marker');
+  }, true);
   button.addEventListener('click', toggleRecording);
   pause.addEventListener('click', () => edit?.('toggle-pause'));
   mark.addEventListener('click', () => edit?.('add-marker'));

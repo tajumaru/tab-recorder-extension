@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT タブ録画",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "commands": {
     "toggle-pause": {
       "suggested_key": { "default": "Alt+Shift+P" },
@@ -24,6 +24,6 @@
   "action": { "default_title": "このタブで録画を許可" },
   "background": { "service_worker": "background.js" },
   "content_scripts": [
-    { "matches": ["https://chatgpt.com/*"], "js": ["content.js"] }
+    { "matches": ["https://chatgpt.com/*"], "js": ["review.js", "content.js"] }
   ]
 }
